@@ -99,26 +99,10 @@ pub fn log(msg: &str) {
 }
 
 fn load_window_icon() -> Option<Vec<u8>> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("assets").join("logo.png"));
-            candidates.push(dir.join("logo.png"));
-            if let Some(up) = dir.parent().and_then(|d| d.parent()) {
-                candidates.push(up.join("assets").join("logo.png"));
-            }
-        }
-    }
-    candidates.push(std::path::PathBuf::from("assets/logo.png"));
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(&path) {
-            if let Ok(img) = image::load_from_memory(&bytes) {
-                let img = img.resize_exact(64, 64, image::imageops::FilterType::Triangle);
-                return Some(img.to_rgba8().into_raw());
-            }
-        }
-    }
-    None
+    let bytes: &[u8] = include_bytes!("../assets/logo.png");
+    let img = image::load_from_memory(bytes).ok()?;
+    let img = img.resize_exact(64, 64, image::imageops::FilterType::Triangle);
+    Some(img.to_rgba8().into_raw())
 }
 
 fn worker(tx: Sender<Msg>, refresh_rx: Receiver<()>) {

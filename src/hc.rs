@@ -22,6 +22,7 @@ fn hidden(cmd: &mut Command) -> &mut Command {
 
 /// Procura o executável ao lado do app (`vendor/`), no diretório atual ou no PATH.
 pub fn locate() -> Option<PathBuf> {
+    // 1) desenvolvimento: binário ao lado do exe ou em vendor/
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -29,24 +30,29 @@ pub fn locate() -> Option<PathBuf> {
             candidates.push(dir.join("vendor").join("headsetcontrol.exe"));
         }
     }
-    candidates.push(PathBuf::from("headsetcontrol.exe"));
-    candidates.push(PathBuf::from("vendor/headsetcontrol.exe"));
-
     for c in candidates {
         if c.is_file() {
             return Some(c);
         }
     }
-    // PATH
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in path.split(';') {
-            let p = Path::new(dir).join("headsetcontrol.exe");
-            if p.is_file() {
-                return Some(p);
-            }
+    // 2) release single-file: extrai o headsetcontrol embutido
+    extract_embedded()
+}
+
+/// `headsetcontrol.exe` compilado dentro do binário (GPL-3.0, programa separado).
+fn extract_embedded() -> Option<PathBuf> {
+    let bytes: &[u8] = include_bytes!("../../vendor/headsetcontrol.exe");
+    let base = std::env::var("LOCALAPPDATA").ok()?;
+    let dir = Path::new(&base).join("Pulse3DControl");
+    let path = dir.join("headsetcontrol.exe");
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() == bytes.len() as u64 {
+            return Some(path);
         }
     }
-    None
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
 }
 
 pub fn run(exe: &Path, args: &[&str]) -> Result<String, String> {

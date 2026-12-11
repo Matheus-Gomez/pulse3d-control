@@ -309,30 +309,13 @@ impl App {
 }
 
 fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("assets").join("logo.png"));
-            candidates.push(dir.join("logo.png"));
-            if let Some(up) = dir.parent().and_then(|d| d.parent()) {
-                candidates.push(up.join("assets").join("logo.png"));
-            }
-        }
-    }
-    candidates.push(std::path::PathBuf::from("assets/logo.png"));
-    candidates.push(std::path::PathBuf::from("../assets/logo.png"));
-
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(&path) {
-            if let Ok(img) = image::load_from_memory(&bytes) {
-                let rgba = img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                return Some(ctx.load_texture("logo", color, egui::TextureOptions::LINEAR));
-            }
-        }
-    }
-    None
+    // Logo embutido no executável (não depende da pasta assets)
+    let bytes: &[u8] = include_bytes!("../assets/logo.png");
+    let img = image::load_from_memory(bytes).ok()?;
+    let rgba = img.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    Some(ctx.load_texture("logo", color, egui::TextureOptions::LINEAR))
 }
 
 fn install_fonts(ctx: &egui::Context) {

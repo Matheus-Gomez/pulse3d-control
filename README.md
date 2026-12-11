@@ -55,7 +55,7 @@ nesse dongle — os botões são aplicados dentro do próprio headset.
 
 ## Instalar / rodar
 
-1. Baixe `Pulse3DControl-0.1.0-win64.zip` da página de releases.
+1. Baixe **`pulse3d-control.exe`** (arquivo único, o logo e o `headsetcontrol.exe` já vêm embutidos) ou o zip da página de releases.
 2. Extraia em qualquer pasta.
 3. Rode `pulse3d-control.exe`.
 
