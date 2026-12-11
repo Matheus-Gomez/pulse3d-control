@@ -317,18 +317,32 @@ fn load_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 }
 
 fn install_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    for path in ["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\seguisb.ttf"] {
+    // Sem fontes embutidas: usa as do Windows (economiza ~1 MB no binário)
+    let mut fonts = egui::FontDefinitions::empty();
+    let segoe = ["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\seguisb.ttf"];
+    for path in segoe {
         if let Ok(bytes) = std::fs::read(path) {
-            let name = "segoe".to_string();
             fonts.font_data.insert(
-                name.clone(),
+                "segoe".to_string(),
                 std::sync::Arc::new(egui::FontData::from_owned(bytes)),
             );
-            if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                list.insert(0, name);
-            }
+            fonts
+                .families
+                .entry(egui::FontFamily::Proportional)
+                .or_default()
+                .push("segoe".to_string());
         }
+    }
+    if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\consola.ttf") {
+        fonts.font_data.insert(
+            "consola".to_string(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .push("consola".to_string());
     }
     ctx.set_fonts(fonts);
 }
@@ -476,14 +490,13 @@ impl App {
                                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
                         }
                         ui.add_space(10.0);
-                        if icon_button(ui, "⚙", p).clicked() {
+                        if icon_shape(ui, Icon::Settings, p).clicked() {
                             self.show_settings = !self.show_settings;
                         }
-                        if icon_button(ui, "⟳", p).clicked() {
+                        if icon_shape(ui, Icon::Refresh, p).clicked() {
                             let _ = self.refresh_tx.send(());
                         }
-                        let theme_sym = if self.dark { "☀" } else { "☾" };
-                        if icon_button(ui, theme_sym, p).clicked() {
+                        if icon_shape(ui, Icon::Theme, p).clicked() {
                             self.dark = !self.dark;
                         }
                         ui.add_space(6.0);
@@ -1281,6 +1294,83 @@ fn win_button(ui: &mut egui::Ui, kind: WinBtn, p: &Palette) -> egui::Response {
             );
             ui.painter().line_segment(
                 [egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)],
+                s,
+            );
+        }
+    }
+    resp
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Icon { Settings, Refresh, Theme, Close }
+
+fn icon_shape(ui: &mut egui::Ui, kind: Icon, p: &Palette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(8), p.card_hover);
+    }
+    let c = rect.center();
+    let col = if resp.hovered() { p.text } else { p.muted };
+    let s = Stroke::new(1.5, col);
+    match kind {
+        Icon::Settings => {
+            for (i, dx) in [-6.0f32, 0.0, 6.0].iter().enumerate() {
+                let y = c.y + dx;
+                ui.painter().line_segment(
+                    [egui::pos2(c.x - 7.0, y), egui::pos2(c.x + 7.0, y)],
+                    s,
+                );
+                let kx = c.x + if i % 2 == 0 { 2.5 } else { -2.5 };
+                ui.painter().circle_filled(egui::pos2(kx, y), 2.2, col);
+            }
+        }
+        Icon::Refresh => {
+            let steps = 26;
+            for i in 0..steps {
+                let a0 = i as f32 / steps as f32 * std::f32::consts::TAU * 0.82 - 1.2;
+                let a1 = (i + 1) as f32 / steps as f32 * std::f32::consts::TAU * 0.82 - 1.2;
+                ui.painter().line_segment(
+                    [
+                        c + Vec2::angled(a0) * 6.5,
+                        c + Vec2::angled(a1) * 6.5,
+                    ],
+                    s,
+                );
+            }
+            let tip = c + Vec2::angled(-1.2) * 6.5;
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    tip + Vec2::new(3.0, -1.0),
+                    tip + Vec2::new(0.5, 3.5),
+                    tip + Vec2::new(-2.0, -1.0),
+                ],
+                col,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Theme => {
+            ui.painter().circle_stroke(c, 6.5, s);
+            ui.painter().add(egui::Shape::convex_polygon(
+                (0..20)
+                    .map(|i| {
+                        let a = std::f32::consts::FRAC_PI_2
+                            + i as f32 / 19.0 * std::f32::consts::PI;
+                        c + Vec2::angled(a) * 6.2
+                    })
+                    .collect(),
+                col.gamma_multiply(0.85),
+                Stroke::NONE,
+            ));
+        }
+        Icon::Close => {
+            let d = 5.0;
+            ui.painter().line_segment(
+                [c + Vec2::new(-d, -d), c + Vec2::new(d, d)],
+                s,
+            );
+            ui.painter().line_segment(
+                [c + Vec2::new(d, -d), c + Vec2::new(-d, d)],
                 s,
             );
         }

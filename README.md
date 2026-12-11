@@ -3,8 +3,9 @@
 App de bandeja para Windows que mostra **bateria, volume geral e volume do chat** de headsets Sony
 no dongle PS Link `054C:0D5E` — lendo direto do relatório HID do dongle, sem software da Sony.
 
-**100% Rust.** Sem dependência externa: o logo é embutido com `include_bytes!` e o app fala HID
-através do crate `hidapi`. O executável é um arquivo único.
+**100% Rust.** Sem dependência externa: o logo é embutido com `include_bytes!`, as fontes vêm do
+próprio Windows e o app fala HID através do crate `hidapi`. O executável é um arquivo único de
+**2,96 MB** (5,37 MB antes do UPX).
 
 <p align="center">
   <img src="assets/logo.png" width="180" alt="PULSE 3D CONTROL" />
@@ -88,8 +89,9 @@ MIT — ver [LICENSE](LICENSE).
 Windows tray app that shows **battery, main volume and chat volume** for Sony PS Link headsets on
 dongle `054C:0D5E` — read straight from the dongle's HID report, with no Sony software.
 
-**100% Rust.** No external dependency: the logo is embedded with `include_bytes!` and the app talks
-HID through the `hidapi` crate. The executable is a single file.
+**100% Rust.** No external dependency: the logo is embedded with `include_bytes!`, fonts come from
+Windows itself, and the app talks HID through the `hidapi` crate. The executable is a single
+**2.96 MB** file (5.37 MB before UPX).
 
 ## What it does
 
