@@ -44,6 +44,7 @@ pub struct App {
     pub last_volume: Option<u8>,
     pub popup_open: bool,
     pub sony_present: bool,
+    pub last_icon_update: Option<std::time::Instant>,
     pub cfg: crate::config::Config,
     pub s: crate::i18n::Strings,
     pub visible: bool,
@@ -87,6 +88,7 @@ impl App {
             last_volume: None,
             popup_open: false,
             sony_present: crate::sony::detect(),
+            last_icon_update: None,
             s: cfg.strings(),
             cfg,
             visible: true,
@@ -236,16 +238,22 @@ impl App {
             });
             match action {
                 TrayAction::Show => {
+                    // O shell dispara um clique fantasma quando o ícone é recriado; ignora.
+                    if self
+                        .last_icon_update
+                        .map(|t| t.elapsed() < std::time::Duration::from_secs(3))
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
                     self.visible = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayAction::Toggle => {
                     self.visible = !self.visible;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.visible));
                     if self.visible {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
+                        }
                 }
                 TrayAction::Refresh => {
                     let _ = self.refresh_tx.send(());
@@ -282,6 +290,7 @@ impl App {
             };
             let _ = tray.set_tooltip(Some(&tip));
             self.tray_state = Some((level, charging));
+            self.last_icon_update = Some(std::time::Instant::now());
         }
     }
 
