@@ -80,3 +80,86 @@ e semáforo nas formas do controle (triângulo verde, quadrado rosa, X azul). Ve
 ## Licença
 
 MIT — ver [LICENSE](LICENSE).
+
+---
+
+# PULSE 3D CONTROL (English)
+
+Windows tray app that shows **battery, main volume and chat volume** for Sony PS Link headsets on
+dongle `054C:0D5E` — read straight from the dongle's HID report, with no Sony software.
+
+**100% Rust.** No external dependency: the logo is embedded with `include_bytes!` and the app talks
+HID through the `hidapi` crate. The executable is a single file.
+
+## What it does
+
+| Feature | State |
+|---|---|
+| Battery / charging | ✅ `0xB0` report |
+| Main volume (live) | ✅ |
+| Chat volume (live) | ✅ |
+| Connection state | ✅ |
+| Headset volume mirrored to Windows | ✅ |
+| Tray icon (battery colour) | ✅ |
+| PT-BR / EN-US / ES | ✅ |
+| Start with Windows | ✅ |
+| Native diagnostics (HID + state) | ✅ |
+| Writing sidetone/EQ/volume to the dongle | ❌ firmware refuses — see `docs/PROTOCOL.md` |
+
+## The main finding
+
+The dongle **does not answer queries**: it *pushes* an 8-byte HID report (ID `0xB0`) on the vendor
+collection `0xFF01/0x0020` only when something changes (power on/off, a button, the charger, a
+battery step about once an hour). A one-shot query with a short timeout almost always times out —
+the recipe is to keep the handle open and read with a long timeout, remembering the last state
+(`src/sony.rs`).
+
+Layout validated by pressing buttons on the hardware:
+
+```
+b0 | vol_idx | chat 0-100 | battery 0-100 (0x80 = charging) | flags | flags2 | 0x11 | volume 0-100
+```
+
+## Install
+
+Download `pulse3d-control.exe` from the releases page and run it. No installer, no assets folder,
+no Sony software.
+
+> A new tray icon lands in the Windows 11 **overflow** (`^`). Drag it onto the taskbar or enable it
+> in Settings → Personalisation → Taskbar.
+
+## Build
+
+No Visual Studio, using the GNU toolchain:
+
+```powershell
+rustup default stable-x86_64-pc-windows-gnu
+# MinGW-w64 (WinLibs) on PATH
+cargo build --release
+```
+
+## Structure
+
+| File | Role |
+|---|---|
+| `src/main.rs` | entry point, single instance, worker, tray |
+| `src/app.rs` | state, layout, history, themes, diagnostics |
+| `src/ui.rs` | palette, rings, sliders, bevel, glyphs |
+| `src/sony.rs` | Sony dongle reader (hidapi) + cache |
+| `src/i18n.rs` | PT-BR, EN-US, ES |
+| `src/config.rs` | `%APPDATA%\Pulse3DControl\config.ini` + autostart |
+| `src/system.rs` | DWM effects, icon, Bluetooth via PnP, Windows volume |
+| `src/bin/rawprobe.rs` | tool: prints raw reports |
+| `src/bin/writeprobe.rs` | tool: tests writes on the channels (refused) |
+
+## Design
+
+Panel UI inspired by the [PlayStation `DESIGN.md`](https://getdesign.md/playstation/design-md)
+(from the [awesome-design-md](https://github.com/VoltAgent/awesome-design-md) collection) with a
+macOS finish: blue `#0070D1`, cyan `#22D3EE` and violet `#A855F7`, cards with a 3 px bevel, inner
+shadow, and window controls in the controller shapes (green triangle, pink square, blue X). See
+`docs/DESIGN.md`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
