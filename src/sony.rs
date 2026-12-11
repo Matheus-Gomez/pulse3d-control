@@ -123,6 +123,38 @@ pub fn spawn(tx: Sender<SonyState>) {
     });
 }
 
+/// O dongle está plugado? (enumeração HID, sem abrir o canal)
+pub fn detect() -> bool {
+    let Ok(api) = hidapi::HidApi::new() else {
+        return false;
+    };
+    api.device_list()
+        .any(|d| d.vendor_id() == VENDOR && d.product_id() == PRODUCT)
+}
+
+/// Dispositivo sintético para a UI (bateria vem do relatório 0xB0).
+pub fn device() -> crate::model::Device {
+    use crate::model::*;
+    Device {
+        id: "sony:0x0d5e".to_string(),
+        name: "Sony PULSE 3D".to_string(),
+        vendor: "Sony Interactive Entertainment".to_string(),
+        connection: Connection::Wireless,
+        battery: None,
+        state: BatteryState::Unavailable,
+        caps: Caps {
+            battery: true,
+            ..Default::default()
+        },
+        controls: Controls::default(),
+        note: None,
+        controllable: false,
+        detail: Some("dongle PS Link".to_string()),
+        volume: None,
+        chat: None,
+    }
+}
+
 /// Volume 0-100 arredondado para os degraus que o headset usa (10 em 10).
 pub fn step(percent: u8) -> u8 {
     (percent / 10).min(10)

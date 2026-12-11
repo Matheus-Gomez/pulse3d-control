@@ -4,7 +4,6 @@
 
 mod app;
 mod config;
-mod hc;
 mod i18n;
 mod model;
 mod sony;
@@ -109,19 +108,6 @@ fn worker(tx: Sender<Msg>, refresh_rx: Receiver<()>) {
     log("worker iniciado");
     loop {
         let mut devices = Vec::new();
-        match hc::locate() {
-            Some(exe) => match hc::probe(&exe) {
-                Ok(d) => {
-                    log(&format!("probe ok: {} dispositivos ({})", d.len(), exe.display()));
-                    devices.extend(d);
-                }
-                Err(e) => {
-                    log(&format!("probe erro: {e}"));
-                    let _ = tx.send(Msg::Error(e));
-                }
-            },
-            None => log("headsetcontrol não localizado"),
-        }
         let bt = system::bluetooth_devices();
         log(&format!("bluetooth: {} dispositivos", bt.len()));
         devices.extend(bt);

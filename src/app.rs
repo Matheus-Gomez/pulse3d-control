@@ -1,6 +1,5 @@
 //! Estado da aplicação: cache de dispositivos, histórico, ações e layout.
 
-use crate::hc;
 use crate::model::{BatteryState, Caps, Connection, Controls, Device};
 use crate::ui::{self, Palette};
 use egui::{Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Vec2};
@@ -25,7 +24,6 @@ pub struct App {
     pub devices: Vec<Device>,
     pub selected: Option<String>,
     pub dark: bool,
-    pub exe: Option<PathBuf>,
     pub rx: Receiver<Msg>,
     pub refresh_tx: Sender<()>,
     pub tray: Option<tray_icon::TrayIcon>,
@@ -45,6 +43,7 @@ pub struct App {
     pub level_fixed: bool,
     pub last_volume: Option<u8>,
     pub popup_open: bool,
+    pub sony_present: bool,
     pub cfg: crate::config::Config,
     pub s: crate::i18n::Strings,
     pub visible: bool,
@@ -64,12 +63,10 @@ impl App {
         cfg: crate::config::Config,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
-        let exe = hc::locate();
-        let mut app = Self {
+                let mut app = Self {
             devices: Vec::new(),
             selected: None,
             dark: true,
-            exe,
             rx,
             refresh_tx,
             tray,
@@ -89,6 +86,7 @@ impl App {
             level_fixed: false,
             last_volume: None,
             popup_open: false,
+            sony_present: crate::sony::detect(),
             s: cfg.strings(),
             cfg,
             visible: true,
@@ -98,9 +96,6 @@ impl App {
         };
         let p = ui::dark();
         ui::apply_style(&cc.egui_ctx, &p);
-        if app.exe.is_none() {
-            app.error = Some("headsetcontrol.exe não encontrado — controles desativados.".into());
-        }
         app
     }
 
@@ -204,6 +199,9 @@ impl App {
                     }
                     let previous = self.selected.clone();
                     self.devices = devs;
+                    if self.sony_present && !self.devices.iter().any(|d| d.id.contains("0x0d5e")) {
+                        self.devices.insert(0, crate::sony::device());
+                    }
                     let keep = match &previous {
                         Some(id) => {
                             self.devices.iter().any(|d| &d.id == id) || id.starts_with("demo:")
@@ -700,7 +698,8 @@ impl App {
         let mut controls = dev.controls.clone();
         let mut changed: Vec<ControlChange> = Vec::new();
         let is_demo = dev.id.starts_with("demo:");
-        let enabled = dev.controllable && self.exe.is_some() && !is_demo;
+        let enabled = false;
+        let _ = (is_demo, &mut controls, &mut changed);
 
         // Estado lido ao vivo do dongle (relatório 0xB0).
         if dev.volume.is_some() || dev.chat.is_some() {
@@ -866,18 +865,7 @@ impl App {
             });
         }
 
-        if let Some(exe) = self.exe.clone() {
-            for c in changed {
-                let res = match c {
-                    ControlChange::Sidetone(v) => hc::set_sidetone(&exe, v),
-                    ControlChange::Chatmix(v) => hc::set_chatmix(&exe, v),
-                    ControlChange::Lights(v) => hc::set_lights(&exe, v),
-                    ControlChange::Inactive(v) => hc::set_inactive(&exe, v),
-                    ControlChange::Eq(v) => hc::set_eq(&exe, &v),
-                };
-                self.apply(res, "Aplicado");
-            }
-        }
+
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, p: &Palette, dev: &Device) {
@@ -927,25 +915,65 @@ impl App {
     }
 
     fn run_diagnostic(&mut self) {
-        let Some(exe) = self.exe.clone() else {
-            self.diag = Some("headsetcontrol.exe não encontrado.".to_string());
-            return;
-        };
         let mut out = String::new();
-        out.push_str("$ headsetcontrol --capabilities\n");
-        match hc::run(&exe, &["--capabilities"]) {
-            Ok(s) => out.push_str(&s),
-            Err(e) => out.push_str(&format!("erro: {e}\n")),
+        out.push_str("PULSE 3D CONTROL — diagnóstico nativo (Rust)\n\n");
+
+        match hidapi::HidApi::new() {
+            Ok(api) => {
+                let mut found = 0;
+                for d in api.device_list() {
+                    if d.vendor_id() == crate::sony::VENDOR && d.product_id() == crate::sony::PRODUCT {
+                        found += 1;
+                        out.push_str(&format!(
+                            "Sony 054c:{:04x}  usage_page=0x{:04x} usage=0x{:04x} iface={}\n",
+                            d.product_id(),
+                            d.usage_page(),
+                            d.usage(),
+                            d.interface_number()
+                        ));
+                    }
+                }
+                if found == 0 {
+                    out.push_str("dongle Sony não encontrado no barramento HID\n");
+                }
+            }
+            Err(e) => out.push_str(&format!("falha ao iniciar hidapi: {e}\n")),
         }
-        out.push_str("\n$ headsetcontrol -b\n");
-        match hc::run(&exe, &["-b"]) {
-            Ok(s) => out.push_str(&s),
-            Err(e) => out.push_str(&format!("erro: {e}\n")),
+
+        out.push_str("\n--- último estado lido do dongle ---\n");
+        match self.sony {
+            Some(st) => {
+                out.push_str(&format!(
+                    "bateria: {}\ncarregando: {}\nvolume geral: {}\nvolume do chat: {}\nrelatório: {}\n",
+                    st.battery.map(|b| format!("{b}%")).unwrap_or("—".into()),
+                    st.charging,
+                    st.volume,
+                    st.chat,
+                    st.raw.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+                ));
+                if let Some(t) = st.last_seen {
+                    out.push_str(&format!("há {} s\n", t.elapsed().as_secs()));
+                }
+            }
+            None => out.push_str("nenhum relatório recebido ainda (aperte um botão no headset)\n"),
         }
+
+        out.push_str("\n--- dispositivos detectados ---\n");
+        for d in &self.devices {
+            out.push_str(&format!(
+                "{} · {} · {}\n",
+                d.name,
+                d.connection.label(),
+                d.battery.map(|b| format!("{b}%")).unwrap_or("sem leitura".into())
+            ));
+        }
+        if self.devices.is_empty() {
+            out.push_str("(nenhum)\n");
+        }
+
         crate::log("diagnóstico executado");
         self.diag = Some(out);
     }
-
     fn diag_window(&mut self, ctx: &egui::Context, p: &Palette) {
         if self.diag.is_none() {
             return;
@@ -1138,10 +1166,10 @@ impl App {
                         }
                         ui.add_space(12.0);
                         ui.label(
-                            RichText::new(match &self.exe {
-                                Some(path) => format!("headsetcontrol: {}", path.display()),
-                                None => "headsetcontrol: não encontrado".to_string(),
-                            })
+                            RichText::new(format!(
+                                "PULSE 3D CONTROL {} · leitor HID nativo em Rust",
+                                env!("CARGO_PKG_VERSION")
+                            ))
                             .size(9.5)
                             .color(p.muted),
                         );

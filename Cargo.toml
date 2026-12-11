@@ -1,6 +1,6 @@
 [package]
 name = "pulse3d-control"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
@@ -8,6 +8,5 @@ eframe = "0.38.0"
 egui = "0.38.0"
 hidapi = "2.6.7"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
-serde = "1.0.230"
 serde_json = "1.0.157"
 tray-icon = "0.28.0"
