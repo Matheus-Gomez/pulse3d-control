@@ -41,6 +41,12 @@ pub struct App {
     pub sony: Option<crate::sony::SonyState>,
     pub sony_raw: Option<String>,
     pub logo: Option<egui::TextureHandle>,
+    pub confirm_close: bool,
+    pub level_fixed: bool,
+    pub last_volume: Option<u8>,
+    pub popup_open: bool,
+    pub cfg: crate::config::Config,
+    pub s: crate::i18n::Strings,
     pub visible: bool,
     pub first_sync_done: bool,
     pub logic_frames: u64,
@@ -55,6 +61,7 @@ impl App {
         tray: Option<tray_icon::TrayIcon>,
         tray_rx: Receiver<TrayAction>,
         sony_rx: Receiver<crate::sony::SonyState>,
+        cfg: crate::config::Config,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
         let exe = hc::locate();
@@ -78,6 +85,12 @@ impl App {
             sony: crate::sony::load(),
             sony_raw: None,
             logo: load_logo(&cc.egui_ctx),
+            confirm_close: false,
+            level_fixed: false,
+            last_volume: None,
+            popup_open: false,
+            s: cfg.strings(),
+            cfg,
             visible: true,
             first_sync_done: false,
             logic_frames: 0,
@@ -128,6 +141,7 @@ impl App {
     }
 
     fn empty_state(&self, ui: &mut egui::Ui, p: &Palette) {
+        let s = self.s;
         let h = ui.available_height();
         ui.allocate_ui(Vec2::new(ui.available_width(), h * 0.82), |ui| {
             ui.vertical_centered(|ui| {
@@ -141,16 +155,16 @@ impl App {
                         Color32::WHITE,
                     );
                 }
-                ui.add_space(18.0);
+                ui.add_space(20.0);
                 ui.label(
-                    RichText::new("Selecione um dispositivo")
+                    RichText::new(s.select_device)
                         .size(17.0)
                         .color(p.text),
                 );
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
-                        "Bateria e volumes do seu headset, lidos direto do dongle.",
+                        s.select_hint,
                     )
                     .size(11.5)
                     .color(p.muted),
@@ -158,6 +172,8 @@ impl App {
             });
         });
     }
+
+
 
     fn palette(&self) -> Palette {
         if self.dark {
@@ -363,8 +379,21 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+        if !self.level_fixed {
+            self.level_fixed = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        }
         self.drain_messages(ctx);
         while let Ok(s) = self.sony_rx.try_recv() {
+            if let Some(prev) = self.last_volume {
+                if s.volume != prev {
+                    let up = s.volume > prev;
+                    let diff = (s.volume as i32 - prev as i32).unsigned_abs();
+                    let steps = (diff / 2).max(1);
+                    crate::system::windows_volume_steps(up, steps);
+                }
+            }
+            self.last_volume = Some(s.volume);
             self.sony = Some(s);
         }
         self.apply_sony();
@@ -383,6 +412,7 @@ impl eframe::App for App {
         self.device_list(ui, &p, &devices);
         self.detail(ui, &p, &devices);
         self.settings_window(&ctx, &p);
+        self.close_dialog(&ctx, &p);
         self.diag_window(&ctx, &p);
         self.toast_overlay(&ctx, &p);
 
@@ -407,17 +437,20 @@ impl App {
                     .inner_margin(Margin::symmetric(18, 0)),
             )
             .show(ui, |ui| {
+                // a barra inteira arrasta; os botões (adicionados depois) têm prioridade
+                let bar = ui.max_rect();
+                let drag = ui.interact(bar, ui.id().with("bar-drag"), Sense::drag());
+                if drag.drag_started() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+
                 ui.horizontal_centered(|ui| {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(360.0, 30.0), Sense::drag());
-                    if resp.drag_started() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                    }
-                    let logo = egui::Rect::from_center_size(
-                        egui::pos2(rect.left() + 15.0, rect.center().y),
-                        Vec2::splat(30.0),
-                    );
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(300.0, 30.0), Sense::hover());
                     if let Some(tex) = &self.logo {
-                        let inner = egui::Rect::from_center_size(logo.center(), Vec2::splat(30.0));
+                        let inner = egui::Rect::from_center_size(
+                            egui::pos2(rect.left() + 15.0, rect.center().y),
+                            Vec2::splat(30.0),
+                        );
                         ui.painter().image(
                             tex.id(),
                             inner,
@@ -425,49 +458,54 @@ impl App {
                             Color32::WHITE,
                         );
                     } else {
-                        ui.painter().rect_filled(logo, CornerRadius::same(10), p.accent);
-                        ui.painter().text(
-                            logo.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "A",
-                            egui::FontId::proportional(17.0),
-                            Color32::from_rgb(0x07, 0x12, 0x0F),
+                        let logo = egui::Rect::from_center_size(
+                            egui::pos2(rect.left() + 15.0, rect.center().y),
+                            Vec2::splat(30.0),
                         );
+                        ui.painter().rect_filled(logo, CornerRadius::same(10), p.accent);
                     }
                     ui.painter().text(
-                        egui::pos2(logo.right() + 11.0, rect.center().y - 7.0),
+                        egui::pos2(rect.left() + 38.0, rect.center().y - 7.0),
                         egui::Align2::LEFT_CENTER,
                         "PULSE 3D CONTROL",
-                        egui::FontId::proportional(14.5),
+                        egui::FontId::proportional(14.0),
                         p.text,
                     );
                     ui.painter().text(
-                        egui::pos2(logo.right() + 12.0, rect.center().y + 9.0),
+                        egui::pos2(rect.left() + 39.0, rect.center().y + 9.0),
                         egui::Align2::LEFT_CENTER,
                         "headsets · bateria",
-                        egui::FontId::proportional(10.5),
+                        egui::FontId::proportional(10.0),
                         p.muted,
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_button(ui, "✕", p).clicked() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        // ordem Windows: fechar, maximizar, minimizar (da direita para a esquerda)
+                        if win_button(ui, WinBtn::Close, p).clicked() {
+                            self.confirm_close = true;
                         }
-                        if icon_button(ui, "—", p).clicked() {
+                        if win_button(ui, WinBtn::Max, p).clicked() {
+                            let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
                             ui.ctx()
-                                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                                .send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+                        }
+                        if win_button(ui, WinBtn::Min, p).clicked() {
+                            self.visible = false;
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        }
+                        ui.add_space(10.0);
+                        if icon_button(ui, "⚙", p).clicked() {
+                            self.show_settings = !self.show_settings;
+                        }
+                        if icon_button(ui, "⟳", p).clicked() {
+                            let _ = self.refresh_tx.send(());
                         }
                         let theme_sym = if self.dark { "☀" } else { "☾" };
                         if icon_button(ui, theme_sym, p).clicked() {
                             self.dark = !self.dark;
                         }
-                        if icon_button(ui, "⟳", p).clicked() {
-                            let _ = self.refresh_tx.send(());
-                        }
-                        if icon_button(ui, "⚙", p).clicked() {
-                            self.show_settings = !self.show_settings;
-                        }
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                         let dot = if self.error.is_some() { p.danger } else { p.accent };
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                         ui.painter().circle_filled(r.center(), 3.0, dot);
@@ -475,8 +513,8 @@ impl App {
                 });
             });
     }
-
     fn device_list(&mut self, ui: &mut egui::Ui, p: &Palette, devices: &[Device]) {
+        let s = self.s;
         egui::Panel::left("list")
             .exact_size(300.0)
             .resizable(false)
@@ -487,11 +525,12 @@ impl App {
             )
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui::label_small(ui, "Dispositivos", p);
+                    ui::tab(ui, s.devices, true, p);
+                    ui::tab(ui, "Info", false, p);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("{}", devices.len()))
-                                .size(10.5)
+                                .size(10.0)
                                 .color(p.muted),
                         );
                         if self.demo {
@@ -499,7 +538,23 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(10.0);
+                let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(line.min, Vec2::new(line.width(), 1.0)),
+                    CornerRadius::ZERO,
+                    Color32::from_white_alpha(30),
+                );
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(line.left(), line.top() + 1.0), Vec2::new(line.width(), 3.0)),
+                    CornerRadius::ZERO,
+                    p.stroke,
+                );
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(line.left(), line.top() + 4.0), Vec2::new(line.width(), 1.0)),
+                    CornerRadius::ZERO,
+                    Color32::from_black_alpha(130),
+                );
+                ui.add_space(8.0);
 
                 let mut clicked: Option<String> = None;
                 let mut demo_clicked = false;
@@ -517,7 +572,7 @@ impl App {
                             ui.add_space(20.0);
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new("Nenhum dispositivo")
+                                    RichText::new(s.no_devices)
                                         .size(12.5)
                                         .color(p.muted),
                                 );
@@ -531,7 +586,7 @@ impl App {
                                 );
                                 ui.add_space(10.0);
                                 let btn = egui::Button::new(
-                                    RichText::new("Ver demonstração").size(11.5).color(p.violet),
+                                    RichText::new(s.show_demo).size(11.5).color(p.violet),
                                 )
                                 .fill(p.panel)
                                 .corner_radius(CornerRadius::same(8));
@@ -550,7 +605,7 @@ impl App {
                 }
 
                 ui.add_space(8.0);
-                let btn = egui::Button::new(RichText::new("Atualizar").size(12.0).color(p.text))
+                let btn = egui::Button::new(RichText::new(s.refresh).size(12.0).color(p.text))
                     .fill(p.card)
                     .corner_radius(CornerRadius::same(9))
                     .min_size(Vec2::new(120.0, 30.0));
@@ -561,6 +616,7 @@ impl App {
     }
 
     fn detail(&mut self, ui: &mut egui::Ui, p: &Palette, devices: &[Device]) {
+        let s = self.s;
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -580,74 +636,75 @@ impl App {
                             return;
                         };
                         self.header(ui, p, &dev);
-                        ui.add_space(18.0);
+                        ui.add_space(20.0);
                         self.controls(ui, p, &dev);
-                        ui.add_space(18.0);
-                        self.footer(ui, p, &dev);
                     });
             });
     }
 
     fn header(&mut self, ui: &mut egui::Ui, p: &Palette, dev: &Device) {
+        let s = self.s;
         let frame = egui::Frame::NONE
             .fill(p.card)
             .stroke(Stroke::new(1.0, p.stroke))
-            .corner_radius(CornerRadius::same(18))
-            .inner_margin(Margin::same(20));
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(22));
         frame.show(ui, |ui| {
+
             ui.horizontal(|ui| {
                 ui::ring(
                     ui,
-                    132.0,
-                    10.0,
+                    156.0,
+                    12.0,
                     dev.battery,
                     dev.accent(),
                     p,
                     Some(dev.battery_label()),
                     match dev.state {
-                        BatteryState::Charging => Some("carregando".to_string()),
-                        BatteryState::Unavailable => Some("sem leitura".to_string()),
+                        BatteryState::Charging => Some(s.charging.to_string()),
+                        BatteryState::Unavailable => Some(s.no_reading.to_string()),
                         _ => dev.detail.clone(),
                     },
                 );
-                ui.add_space(24.0);
+                ui.add_space(26.0);
                 ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                        ui::glyph(
-                            ui.painter(),
-                            r,
-                            crate::model::device_glyph(&dev.name),
-                            p.muted,
-                        );
-                        ui.label(RichText::new(&dev.name).size(26.0).strong().color(p.text));
-                    });
-                    ui.add_space(3.0);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&dev.name).size(32.0).color(p.text));
+                    ui.add_space(4.0);
                     let sub = if dev.vendor.is_empty() {
                         dev.connection.label().to_string()
                     } else {
                         format!("{} · {}", dev.vendor, dev.connection.label())
                     };
-                    ui.label(RichText::new(sub).size(12.5).color(p.muted));
-                    ui.add_space(12.0);
+                    ui.label(RichText::new(sub).size(13.0).color(p.muted));
+                    ui.add_space(14.0);
                     ui.horizontal(|ui| {
-                        let (label, color) = status_chip(dev, p);
-                        ui::chip(ui, &label, color, color.gamma_multiply(0.15));
+                        let (label, color) = status_chip(dev, p, s);
+                        ui::chip(ui, &label, color, color.gamma_multiply(0.16));
                         if dev.caps.any_control() {
-                            ui::chip(ui, "controles", p.violet, p.violet.gamma_multiply(0.16));
+                            ui::chip(ui, s.controls, p.violet, p.violet.gamma_multiply(0.18));
                         }
                         if !dev.controllable {
-                            ui::chip(ui, "somente leitura", p.muted, p.stroke);
+                            ui::chip(ui, s.read_only, p.muted, p.stroke);
                         }
                         if dev.id.starts_with("demo:") {
-                            ui::chip(ui, "dados de demonstração", p.violet, p.violet.gamma_multiply(0.18));
+                            ui::chip(ui, s.demo_badge, p.violet, p.violet.gamma_multiply(0.2));
                         }
                     });
                 });
 
-                ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(tex) = &self.logo {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(150.0), Sense::hover());
+                        ui.painter().image(
+                            tex.id(),
+                            rect,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 55),
+                        );
+                    }
                     if let Some(hist) = self.history.get(&dev.id) {
-                        if hist.len() >= 2 {
+                        if hist.len() >= 2 && self.logo.is_none() {
                             sparkline(ui, hist, dev.accent(), p);
                         }
                     }
@@ -655,8 +712,8 @@ impl App {
             });
         });
     }
-
     fn controls(&mut self, ui: &mut egui::Ui, p: &Palette, dev: &Device) {
+        let s = self.s;
         let mut controls = dev.controls.clone();
         let mut changed: Vec<ControlChange> = Vec::new();
         let is_demo = dev.id.starts_with("demo:");
@@ -665,120 +722,59 @@ impl App {
         // Estado lido ao vivo do dongle (relatório 0xB0).
         if dev.volume.is_some() || dev.chat.is_some() {
             ui.horizontal(|ui| {
-                ui::label_small(ui, "Ao vivo do headset", p);
+                ui::label_small(ui, s.live, p);
                 ui.label(
-                    RichText::new("· lido do dongle, sem software da Sony")
+                    RichText::new(format!("· {}", s.live_hint))
                         .size(10.5)
-                        .color(p.violet),
+                        .color(p.cyan),
                 );
             });
-            ui.add_space(8.0);
-            ui::card(ui, p, p.card, |ui| {
-                meter(ui, p, "Volume geral", dev.volume.unwrap_or(0), p.accent);
-                ui.add_space(10.0);
-                meter(
-                    ui,
+            ui.add_space(10.0);
+            ui.columns(2, |cols| {
+                volume_card(
+                    &mut cols[0],
                     p,
-                    "Volume do chat",
+                    s.volume_main,
+                    dev.volume.unwrap_or(0),
+                    p.accent,
+                    "M",
+                );
+                volume_card(
+                    &mut cols[1],
+                    p,
+                    s.volume_chat,
                     dev.chat.unwrap_or(0),
-                    Color32::from_rgb(0x38, 0xBD, 0xF8),
+                    p.cyan,
+                    "C",
                 );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(
-                        "Atualiza sozinho quando você aperta volume, chat ou desliga o headset.",
-                    )
-                    .size(10.5)
-                    .color(p.muted),
-                );
-                if let (Some(raw), Some(last)) = (&self.sony_raw, self.sony.and_then(|s| s.last_seen)) {
-                    let live = raw.split_whitespace().any(|b| b != "00");
-                    if live {
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "última atividade: há {}s · {raw}",
-                                last.elapsed().as_secs()
-                            ))
-                            .size(10.0)
-                            .color(p.cyan),
-                        );
-                    }
+            });
+            ui.add_space(6.0);
+            ui.label(RichText::new(s.live_note).size(10.5).color(p.muted));
+            if let (Some(raw), Some(last)) = (&self.sony_raw, self.sony.and_then(|st| st.last_seen)) {
+                let live = raw.split_whitespace().any(|b| b != "00");
+                if live {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: há {}s · {raw}",
+                            s.last_activity,
+                            last.elapsed().as_secs()
+                        ))
+                        .size(9.5)
+                        .color(p.cyan.gamma_multiply(0.8)),
+                    );
                 }
-            });
-            ui.add_space(12.0);
+            }
+            ui.add_space(14.0);
         }
-
-
         if !dev.caps.any_control() {
-            ui.horizontal(|ui| {
-                ui::label_small(ui, "Controles", p);
-            });
-            ui.add_space(8.0);
-            ui::card(ui, p, p.card, |ui| {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                    ui::glyph(ui.painter(), r, crate::model::Glyph::Device, p.muted);
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("Sem controles expostos")
-                                .size(13.0)
-                                .strong()
-                                .color(p.text),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "O HeadsetControl reconhece este modelo, mas anuncia apenas `battery` — o firmware do dongle não expõe sidetone, EQ, LEDs nem chatmix ao PC.",
-                            )
-                            .size(10.5)
-                            .color(p.muted),
-                        );
-                        ui.add_space(6.0);
-                        let mut caps: Vec<&str> = Vec::new();
-                        if dev.caps.battery {
-                            caps.push("battery");
-                        }
-                        if dev.caps.sidetone {
-                            caps.push("sidetone");
-                        }
-                        if dev.caps.chatmix {
-                            caps.push("chatmix");
-                        }
-                        if dev.caps.lights {
-                            caps.push("lights");
-                        }
-                        if dev.caps.equalizer {
-                            caps.push("equalizer");
-                        }
-                        if dev.caps.inactive_time {
-                            caps.push("inactive_time");
-                        }
-                        let caps_txt = if caps.is_empty() {
-                            "nenhuma".to_string()
-                        } else {
-                            caps.join(", ")
-                        };
-                        ui.label(
-                            RichText::new(format!("capacidades reportadas: {caps_txt}"))
-                                .size(10.0)
-                                .color(p.violet),
-                        );
-                        if let Some(n) = &dev.note {
-                            ui.label(
-                                RichText::new(format!("último erro: {n}"))
-                                    .size(10.0)
-                                    .color(p.danger),
-                            );
-                        }
-                    });
-                });
-            });
             return;
         }
 
+
+
         ui.horizontal(|ui| {
-            ui::label_small(ui, "Controles", p);
+            ui::label_small(ui, s.controls, p);
             if !enabled {
                 ui.label(
                     RichText::new("· requer headsetcontrol")
@@ -791,7 +787,7 @@ impl App {
 
         ui.columns(2, |cols| {
             ui::card(&mut cols[0], p, p.card, |ui| {
-                control_header(ui, p, "Sidetone", "ouça sua própria voz", dev.caps.sidetone);
+                control_header(ui, p, s.sidetone, s.sidetone_hint, dev.caps.sidetone);
                 let r = ui::slider(
                     ui,
                     &mut controls.sidetone,
@@ -810,7 +806,7 @@ impl App {
                 );
             });
             ui::card(&mut cols[1], p, p.card, |ui| {
-                control_header(ui, p, "Chatmix", "jogo ↔ chat", dev.caps.chatmix);
+                control_header(ui, p, s.chatmix, s.chatmix_hint, dev.caps.chatmix);
                 let r = ui::slider(
                     ui,
                     &mut controls.chatmix,
@@ -835,9 +831,9 @@ impl App {
 
         ui.columns(2, |cols| {
             ui::card(&mut cols[0], p, p.card, |ui| {
-                control_header(ui, p, "Iluminação", "LEDs do headset", dev.caps.lights);
+                control_header(ui, p, s.lights, s.lights_hint, dev.caps.lights);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Ligada").size(13.0).color(p.text));
+                    ui.label(RichText::new(s.on).size(13.0).color(p.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut on = controls.lights_on;
                         let r = ui::toggle(ui, &mut on, p);
@@ -852,17 +848,17 @@ impl App {
                 control_header(
                     ui,
                     p,
-                    "Desligar sozinho",
-                    "minutos sem uso",
+                    s.auto_off,
+                    s.auto_off_hint,
                     dev.caps.inactive_time,
                 );
                 ui.horizontal(|ui| {
                     for opt in [0u32, 10, 30, 60] {
                         let selected = controls.inactive_minutes == opt;
                         let label = if opt == 0 {
-                            "nunca".to_string()
+                            s.never.to_string()
                         } else {
-                            format!("{opt} min")
+                            format!("{opt} {}", s.minutes)
                         };
                         if pill_button(ui, &label, selected, p) {
                             controls.inactive_minutes = opt;
@@ -876,7 +872,7 @@ impl App {
         if dev.caps.equalizer {
             ui.add_space(10.0);
             ui::card(ui, p, p.card, |ui| {
-                control_header(ui, p, "Equalizador", "presets", true);
+                control_header(ui, p, s.equalizer, s.presets, true);
                 ui.horizontal(|ui| {
                     for preset in ["flat", "bass", "treble"] {
                         if pill_button(ui, preset, false, p) {
@@ -902,18 +898,19 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, p: &Palette, dev: &Device) {
+        let s = self.s;
         let mut diag_clicked = false;
         ui::card(ui, p, p.card, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Sobre").size(12.0).strong().color(p.text));
+                    ui.label(RichText::new(s.about).size(12.0).strong().color(p.text));
                     ui.add_space(4.0);
-                    let mut lines = vec![format!("Conexão: {}", dev.connection.label())];
+                    let mut lines = vec![format!("{}: {}", s.connection, dev.connection.label())];
                     if dev.caps.battery {
-                        lines.push("Bateria: suportada".into());
+                        lines.push(s.battery_supported.into());
                     }
                     if let Some(n) = &dev.note {
-                        lines.push(format!("Aviso: {n}"));
+                        lines.push(format!("{}: {n}", s.warning));
                     }
                     for l in lines {
                         ui.label(RichText::new(l).size(11.5).color(p.muted));
@@ -922,7 +919,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
                     if self.last_update.is_some() {
                         let btn = egui::Button::new(
-                            RichText::new("Diagnóstico").size(11.5).color(p.text),
+                            RichText::new(s.diagnostics).size(11.5).color(p.text),
                         )
                         .fill(p.panel)
                         .corner_radius(CornerRadius::same(8));
@@ -933,7 +930,7 @@ impl App {
                     }
                     if let Some(last) = self.last_update {
                         ui.label(
-                            RichText::new(format!("atualizado há {}s", last.elapsed().as_secs()))
+                            RichText::new(format!("{} {}s", s.updated_ago, last.elapsed().as_secs()))
                                 .size(11.0)
                                 .color(p.muted),
                         );
@@ -1002,42 +999,185 @@ impl App {
         }
     }
 
-    fn settings_window(&mut self, ctx: &egui::Context, p: &Palette) {
-        let mut open = self.show_settings;
-        egui::Window::new("Ajustes")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(
+    fn close_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.confirm_close {
+            return;
+        }
+        // fundo escurecido
+        let screen = ctx.viewport_rect();
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("close-dim"),
+        ))
+        .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(150));
+
+        egui::Area::new(egui::Id::new("close-modal"))
+            .fixed_pos(screen.center() - Vec2::new(180.0, 80.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
                 egui::Frame::NONE
                     .fill(p.card)
                     .stroke(Stroke::new(1.0, p.stroke))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(Margin::same(18)),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(320.0);
-                let mut dark = self.dark;
-                row_toggle(ui, p, "Tema escuro", &mut dark);
-                self.dark = dark;
-                ui.add_space(4.0);
-                let mut demo = self.demo;
-                row_toggle(ui, p, "Dados de demonstração", &mut demo);
-                self.demo = demo;
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new(match &self.exe {
-                        Some(path) => format!("headsetcontrol: {}", path.display()),
-                        None => "headsetcontrol: não encontrado".to_string(),
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::same(22))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 10],
+                        blur: 30,
+                        spread: 0,
+                        color: Color32::from_black_alpha(120),
                     })
-                    .size(10.5)
-                    .color(p.muted),
-                );
+                    .show(ui, |ui| {
+                        ui.set_width(320.0);
+                        ui.label(
+                            RichText::new("Fechar o PULSE 3D CONTROL?")
+                                .size(15.0)
+                                .strong()
+                                .color(p.text),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Você pode enviar o app para a bandeja e continuar recebendo a bateria.",
+                            )
+                            .size(11.5)
+                            .color(p.muted),
+                        );
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            let b1 = egui::Button::new(
+                                RichText::new("Minimizar para a bandeja")
+                                    .size(12.0)
+                                    .color(p.text),
+                            )
+                            .fill(p.panel)
+                            .corner_radius(CornerRadius::same(8))
+                            .min_size(Vec2::new(180.0, 32.0));
+                            if ui.add(b1).clicked() {
+                                self.confirm_close = false;
+                                self.visible = false;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let b2 = egui::Button::new(
+                                    RichText::new("Fechar").size(12.0).color(Color32::WHITE),
+                                )
+                                .fill(Color32::from_rgb(0x2E, 0x86, 0xFF))
+                                .corner_radius(CornerRadius::same(8))
+                                .min_size(Vec2::new(90.0, 32.0));
+                                if ui.add(b2).clicked() {
+                                    self.confirm_close = false;
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            });
+                        });
+                        let r = ui.min_rect().expand(22.0);
+                        ui::bevel(&ui.ctx().layer_painter(ui.layer_id()), r, 14, p);
+                    });
             });
-        self.show_settings = open;
     }
+    fn settings_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.show_settings {
+            return;
+        }
+        let s = self.s;
+        let screen = ctx.viewport_rect();
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("settings-dim"),
+        ))
+        .rect_filled(screen, CornerRadius::ZERO, Color32::from_black_alpha(140));
 
+        let mut panel_rect: Option<egui::Rect> = None;
+        egui::Area::new(egui::Id::new("settings-panel"))
+            .fixed_pos(screen.center() - Vec2::new(190.0, 200.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let fr = egui::Frame::NONE
+                    .fill(p.card)
+                    .stroke(Stroke::new(1.0, p.stroke))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(20))
+                    .show(ui, |ui| {
+                        ui.set_width(340.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(s.settings).size(15.0).strong().color(p.text));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_button(ui, "✕", p).clicked() {
+                                    self.show_settings = false;
+                                }
+                            });
+                        });
+                        ui.add_space(10.0);
+                        let (line, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 3.0),
+                            Sense::hover(),
+                        );
+                        ui.painter().rect_filled(line, CornerRadius::ZERO, p.stroke);
+                        ui.add_space(12.0);
+
+                        let mut dark = self.dark;
+                        row_toggle(ui, p, s.dark_theme, &mut dark);
+                        self.dark = dark;
+                        ui.add_space(6.0);
+                        let mut demo = self.demo;
+                        row_toggle(ui, p, s.demo_data, &mut demo);
+                        self.demo = demo;
+                        ui.add_space(12.0);
+                        ui.label(RichText::new(s.language).size(11.0).color(p.muted));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            for lang in crate::i18n::Lang::ALL {
+                                let selected = self.cfg.lang == lang;
+                                if pill_button(ui, lang.name(), selected, p) {
+                                    self.cfg.lang = lang;
+                                    self.s = crate::i18n::strings(lang);
+                                    self.cfg.save();
+                                }
+                            }
+                        });
+                        ui.add_space(12.0);
+                        let mut auto = self.cfg.autostart;
+                        row_toggle(ui, p, s.autostart, &mut auto);
+                        if auto != self.cfg.autostart {
+                            self.cfg.autostart = auto;
+                            crate::config::set_autostart(auto);
+                            self.cfg.save();
+                        }
+                        ui.add_space(12.0);
+                        let dbtn = egui::Button::new(
+                            RichText::new(s.diagnostics).size(11.5).color(p.text),
+                        )
+                        .fill(p.panel)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(Vec2::new(130.0, 30.0));
+                        if ui.add(dbtn).clicked() {
+                            self.run_diagnostic();
+                        }
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(match &self.exe {
+                                Some(path) => format!("headsetcontrol: {}", path.display()),
+                                None => "headsetcontrol: não encontrado".to_string(),
+                            })
+                            .size(9.5)
+                            .color(p.muted),
+                        );
+                    });
+                panel_rect = Some(fr.response.rect);
+            });
+
+        if let Some(r) = panel_rect {
+            ui::bevel(
+                &ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::new("settings-bevel"),
+                )),
+                r,
+                12,
+                p,
+            );
+        }
+    }
     fn toast_overlay(&self, ctx: &egui::Context, p: &Palette) {
         let Some((msg, at)) = &self.toast else {
             return;
@@ -1082,6 +1222,59 @@ fn row_toggle(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut bool) {
         });
     });
     *value = v;
+}
+
+enum WinBtn { Min, Max, Close }
+
+fn win_button(ui: &mut egui::Ui, kind: WinBtn, p: &Palette) -> egui::Response {
+    // Cores e formas do controle PlayStation:
+    // triângulo verde = minimizar · quadrado rosa = maximizar · X azul = fechar
+    let color = match kind {
+        WinBtn::Min => Color32::from_rgb(0x2E, 0xCC, 0x71),
+        WinBtn::Max => Color32::from_rgb(0xE8, 0x43, 0x93),
+        WinBtn::Close => Color32::from_rgb(0x2E, 0x86, 0xFF),
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(44.0, 58.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, color.gamma_multiply(0.18));
+    }
+    let c = rect.center();
+    let s = Stroke::new(1.7, color);
+    match kind {
+        WinBtn::Min => {
+            let r = 6.0;
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    egui::pos2(c.x, c.y - r * 0.85),
+                    egui::pos2(c.x - r, c.y + r * 0.65),
+                    egui::pos2(c.x + r, c.y + r * 0.65),
+                ],
+                Color32::TRANSPARENT,
+                s,
+            ));
+        }
+        WinBtn::Max => {
+            ui.painter().rect_stroke(
+                egui::Rect::from_center_size(c, Vec2::splat(11.0)),
+                CornerRadius::same(2),
+                s,
+                egui::StrokeKind::Inside,
+            );
+        }
+        WinBtn::Close => {
+            let d = 5.5;
+            ui.painter().line_segment(
+                [egui::pos2(c.x - d, c.y - d), egui::pos2(c.x + d, c.y + d)],
+                s,
+            );
+            ui.painter().line_segment(
+                [egui::pos2(c.x + d, c.y - d), egui::pos2(c.x - d, c.y + d)],
+                s,
+            );
+        }
+    }
+    resp
 }
 
 fn icon_button(ui: &mut egui::Ui, sym: &str, p: &Palette) -> egui::Response {
@@ -1138,7 +1331,7 @@ fn pill_button(ui: &mut egui::Ui, label: &str, selected: bool, p: &Palette) -> b
 
 fn device_row(ui: &mut egui::Ui, d: &Device, selected: bool, p: &Palette) -> egui::Response {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 62.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 46.0), Sense::click());
     let bg = if selected {
         p.card_active
     } else if resp.hovered() {
@@ -1146,28 +1339,33 @@ fn device_row(ui: &mut egui::Ui, d: &Device, selected: bool, p: &Palette) -> egu
     } else {
         p.card
     };
-    ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
     if selected {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height())),
+            CornerRadius::ZERO,
+            p.cyan,
+        );
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(12),
+            CornerRadius::same(5),
             Stroke::new(1.0, p.accent.gamma_multiply(0.55)),
             egui::StrokeKind::Inside,
         );
     }
 
     let ring_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 34.0, rect.center().y),
-        Vec2::splat(38.0),
+        egui::pos2(rect.left() + 26.0, rect.center().y),
+        Vec2::splat(28.0),
     );
-    ui::paint_ring(ui.painter(), ring_rect, 3.0, d.battery, d.accent(), p, None, None);
+    ui::paint_ring(ui.painter(), ring_rect, 2.5, d.battery, d.accent(), p, None, None);
 
-    let tx = rect.left() + 62.0;
+    let tx = rect.left() + 48.0;
     ui.painter().text(
         egui::pos2(tx, rect.center().y - 9.0),
         egui::Align2::LEFT_CENTER,
         &d.name,
-        egui::FontId::proportional(13.5),
+        egui::FontId::proportional(12.5),
         p.text,
     );
     let sub = match d.battery {
@@ -1183,7 +1381,7 @@ fn device_row(ui: &mut egui::Ui, d: &Device, selected: bool, p: &Palette) -> egu
     );
     if let Some(l) = d.battery {
         ui.painter().text(
-            egui::pos2(rect.right() - 14.0, rect.center().y),
+            egui::pos2(rect.right() - 12.0, rect.center().y),
             egui::Align2::RIGHT_CENTER,
             format!("{l}%"),
             egui::FontId::proportional(12.5),
@@ -1212,23 +1410,115 @@ fn control_header(ui: &mut egui::Ui, p: &Palette, title: &str, sub: &str, suppor
     ui.add_space(10.0);
 }
 
-fn status_chip(dev: &Device, p: &Palette) -> (String, Color32) {
+fn status_chip(dev: &Device, p: &Palette, s: crate::i18n::Strings) -> (String, Color32) {
     match dev.state {
-        BatteryState::Charging => ("Carregando".into(), Color32::from_rgb(0x38, 0xBD, 0xF8)),
-        BatteryState::Full => ("Carga completa".into(), p.accent),
+        BatteryState::Charging => (s.charging.to_string(), Color32::from_rgb(0x38, 0xBD, 0xF8)),
+        BatteryState::Full => (s.full.to_string(), p.accent),
         BatteryState::Discharging => {
             let l = dev.battery.unwrap_or(0);
             if l <= 15 {
-                ("Bateria crítica".into(), p.danger)
+                (s.critical_battery.to_string(), p.danger)
             } else if l <= 35 {
-                ("Bateria baixa".into(), Color32::from_rgb(0xFB, 0xBF, 0x24))
+                (s.low_battery.to_string(), Color32::from_rgb(0xFB, 0xBF, 0x24))
             } else {
-                ("Conectado".into(), p.accent)
+                (s.connected.to_string(), p.accent)
             }
         }
-        BatteryState::Unavailable => ("Sem leitura".into(), p.muted),
+        BatteryState::Unavailable => (s.no_reading.to_string(), p.muted),
     }
 }
+
+fn volume_card(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    value: u8,
+    color: Color32,
+    _mark: &str,
+) {
+    ui::card(ui, p, p.card, |ui| {
+        ui.label(RichText::new(label).size(11.0).color(p.muted));
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{value}")).size(38.0).color(color));
+            ui.with_layout(Layout::right_to_left(Align::BOTTOM), |ui| {
+                ui.label(
+                    RichText::new(if value >= 100 { "MAX" } else { "%" })
+                        .size(10.5)
+                        .color(p.muted),
+                );
+            });
+        });
+        ui.add_space(10.0);
+
+        // sulco rebaixado: sombra em cima, brilho embaixo
+        let (bar, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), 30.0),
+            Sense::hover(),
+        );
+        let groove = egui::Rect::from_center_size(bar.center(), Vec2::new(bar.width(), 24.0));
+        ui.painter().rect_filled(groove, CornerRadius::same(4), p.bg);
+        ui.painter().rect_stroke(
+            groove,
+            CornerRadius::same(4),
+            Stroke::new(1.0, Color32::from_black_alpha(120)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(groove.left() + 3.0, groove.top() + 0.5),
+                egui::pos2(groove.right() - 3.0, groove.top() + 0.5),
+            ],
+            Stroke::new(1.0, Color32::from_black_alpha(90)),
+        );
+        ui.painter().line_segment(
+            [
+                egui::pos2(groove.left() + 3.0, groove.bottom() - 0.5),
+                egui::pos2(groove.right() - 3.0, groove.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, Color32::from_white_alpha(14)),
+        );
+
+        // segmentos com folga e relevo
+        let segs = 10usize;
+        let gap = 8.0;
+        let inner = groove.shrink2(Vec2::new(6.0, 6.0));
+        let w = (inner.width() - gap * (segs as f32 - 1.0)) / segs as f32;
+        for i in 0..segs {
+            let x = inner.left() + i as f32 * (w + gap);
+            let r = egui::Rect::from_min_size(
+                egui::pos2(x, inner.top()),
+                Vec2::new(w.max(1.0), inner.height()),
+            );
+            let on = (i as f32 + 0.5) / segs as f32 <= value as f32 / 100.0;
+            if on {
+                ui.painter().rect_filled(r, CornerRadius::same(2), color);
+                // brilho superior
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(r.min, Vec2::new(r.width(), 2.0)),
+                    CornerRadius::same(1),
+                    Color32::from_white_alpha(48),
+                );
+                // sombra inferior
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        egui::pos2(r.left(), r.bottom() - 2.0),
+                        Vec2::new(r.width(), 2.0),
+                    ),
+                    CornerRadius::same(1),
+                    Color32::from_black_alpha(60),
+                );
+            } else {
+                ui.painter().rect_filled(
+                    r,
+                    CornerRadius::same(2),
+                    Color32::from_black_alpha(70),
+                );
+            }
+        }
+    });
+}
+
 
 fn meter(ui: &mut egui::Ui, p: &Palette, label: &str, value: u8, color: Color32) {
     ui.horizontal(|ui| {
@@ -1288,39 +1578,9 @@ fn sparkline(ui: &mut egui::Ui, hist: &VecDeque<u8>, color: Color32, p: &Palette
     }
 }
 
-fn empty_list(ui: &mut egui::Ui, p: &Palette) {
-    ui.add_space(20.0);
-    ui.vertical_centered(|ui| {
-        ui.label(RichText::new("Nenhum dispositivo").size(12.5).color(p.muted));
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Conecte um headset ou ligue o Bluetooth.\nAtive a demonstração em ⚙.")
-                .size(10.5)
-                .color(p.muted),
-        );
-    });
-}
 
-fn empty_central(ui: &mut egui::Ui, p: &Palette) {
-    let h = ui.available_height();
-    ui.allocate_ui(Vec2::new(ui.available_width(), h * 0.7), |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(h * 0.22);
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
-            ui::glyph(ui.painter(), r, crate::model::Glyph::Headset, p.muted);
-            ui.add_space(12.0);
-            ui.label(RichText::new("Selecione um dispositivo").size(16.0).color(p.text));
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "PULSE 3D CONTROL reúne a bateria e os controles do seu headset em um só lugar.",
-                )
-                .size(11.5)
-                .color(p.muted),
-            );
-        });
-    });
-}
+
+
 
 fn demo_devices() -> Vec<Device> {
     use std::time::{SystemTime, UNIX_EPOCH};

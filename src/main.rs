@@ -3,7 +3,9 @@
 //! PULSE 3D CONTROL — painel unificado de headsets e bateria.
 
 mod app;
+mod config;
 mod hc;
+mod i18n;
 mod model;
 mod sony;
 mod system;
@@ -25,6 +27,7 @@ fn main() -> eframe::Result<()> {
     let (refresh_tx, refresh_rx) = channel::<()>();
     let (tray_tx, tray_rx) = channel::<TrayAction>();
     let (sony_tx, sony_rx) = channel::<sony::SonyState>();
+    let cfg = config::Config::load();
 
     sony::spawn(sony_tx);
     std::thread::spawn(move || worker(tx, refresh_rx));
@@ -56,9 +59,9 @@ fn main() -> eframe::Result<()> {
         "PULSE 3D CONTROL",
         options,
         Box::new(move |cc| {
-            let tray = create_tray(tray_tx);
+            let tray = create_tray(tray_tx, cfg.strings());
             log(if tray.is_some() { "bandeja criada" } else { "bandeja FALHOU" });
-            Ok(Box::new(App::new(cc, rx, refresh_tx, tray, tray_rx, sony_rx)))
+            Ok(Box::new(App::new(cc, rx, refresh_tx, tray, tray_rx, sony_rx, cfg)))
         }),
     )
 }
@@ -152,14 +155,14 @@ fn worker(tx: Sender<Msg>, refresh_rx: Receiver<()>) {
     }
 }
 
-fn create_tray(tx: Sender<TrayAction>) -> Option<tray_icon::TrayIcon> {
+fn create_tray(tx: Sender<TrayAction>, s: i18n::Strings) -> Option<tray_icon::TrayIcon> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem};
     use tray_icon::{Icon, TrayIconBuilder, TrayIconEvent};
 
     let menu = Menu::new();
-    let show = MenuItem::new("Mostrar / ocultar", true, None);
-    let refresh = MenuItem::new("Atualizar agora", true, None);
-    let quit = MenuItem::new("Sair", true, None);
+    let show = MenuItem::new(s.tray_show_hide, true, None);
+    let refresh = MenuItem::new(s.tray_refresh, true, None);
+    let quit = MenuItem::new(s.tray_quit, true, None);
     menu.append_items(&[&show, &refresh, &quit]).ok()?;
     let icon = Icon::from_rgba(system::battery_icon(None, false, 32, false), 32, 32).ok()?;
 

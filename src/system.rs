@@ -120,6 +120,41 @@ fn icon_colors(level: Option<u8>, charging: bool) -> ((u8, u8, u8), (u8, u8, u8)
     }
 }
 
+// ---------------------------------------------------------------- volume do Windows
+
+#[cfg(windows)]
+mod keys {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
+    }
+    pub const VK_VOLUME_DOWN: u8 = 0xAE;
+    pub const VK_VOLUME_UP: u8 = 0xAF;
+    pub fn tap(vk: u8) {
+        unsafe {
+            keybd_event(vk, 0, 0, 0);
+            keybd_event(vk, 0, 2, 0); // KEYEVENTF_KEYUP
+        }
+    }
+}
+
+/// Move o volume do Windows em ~1 passo por chamada (cada passo ≈ 2%).
+pub fn windows_volume_steps(up: bool, steps: u32) {
+    #[cfg(windows)]
+    {
+        let vk = if up {
+            keys::VK_VOLUME_UP
+        } else {
+            keys::VK_VOLUME_DOWN
+        };
+        for _ in 0..steps.min(30) {
+            keys::tap(vk);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (up, steps);
+}
+
 // ---------------------------------------------------------------- Bluetooth
 
 /// Dispositivos Bluetooth conectados, com bateria quando o Windows a expõe
